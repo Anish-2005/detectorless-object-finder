@@ -6,6 +6,7 @@ Timings use one CPU thread, as a stand-in for a small edge board.
 """
 
 import sys
+import time
 import tracemalloc
 from pathlib import Path
 
@@ -59,10 +60,12 @@ def main(scenes: int) -> None:
     find(photo, products)  # warm up
 
     hit = missed = false = perfect = 0
-    total, stages = [], {}
+    total = []
     for _ in range(scenes):
         image, truth = random_scene(rng)
+        began = time.process_time()  # CPU time, so that whatever else the machine is doing does not count
         result = find(image, products)
+        total.append((time.process_time() - began) * 1e3)
         left = list(truth)
         for f in result.found:
             x, y, w, h = f.box
@@ -78,9 +81,6 @@ def main(scenes: int) -> None:
                 false += 1
         missed += len(left)
         perfect += not left and len(result.found) == len(truth)
-        total.append(sum(result.timings.values()))
-        for stage, ms in result.timings.items():
-            stages.setdefault(stage, []).append(ms)
 
     tracemalloc.start()
     find(image, products)
@@ -90,9 +90,7 @@ def main(scenes: int) -> None:
     print(f"recall            {hit / (hit + missed):.1%}  ({missed} missed)")
     print(f"precision         {hit / max(hit + false, 1):.1%}  ({false} false)")
     print(f"perfect scenes    {perfect}/{scenes}")
-    print(f"time per photo    median {np.median(total):.0f} ms, one CPU thread")
-    for stage, ms in stages.items():
-        print(f"  {stage:<16}{np.median(ms):6.0f} ms")
+    print(f"time per photo    median {np.median(total):.0f} ms of one CPU thread")
     print(f"working memory    {peak / 1e6:.0f} MB")
     print(f"cascade (apple)   {' -> '.join(f'{v:,}' for v in funnel.values())} windows")
 

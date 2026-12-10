@@ -33,6 +33,10 @@ class Result:
     funnel: dict[str, dict]  # per product: windows alive after each cascade stage
     timings: dict[str, float]  # milliseconds
     maps: np.ndarray = field(repr=False)  # colour likelihood per product, working resolution
+    edges: np.ndarray = field(repr=False)  # edge strength, working resolution
+    tried: list[tuple[str, np.ndarray]] = field(
+        repr=False
+    )  # outlines that reached the last stage, full resolution
     scale: float = 1.0  # working resolution / full resolution
 
 
@@ -84,7 +88,14 @@ def find(image: np.ndarray, products: list[Product], cfg: Config = DEFAULT) -> R
     found = outline(scene, products, accepted, 1 / ratio, image.shape[:2])
     lap("outline")
     found.sort(key=lambda f: (f.name, f.box[0]))
-    return Result(found, thresholds, funnel, timings, scene.maps, ratio)
+    tried = [
+        (p.name, polygon(p, window, scene.side) / ratio)
+        for p, windows in zip(products, proposals, strict=True)
+        for window in windows
+    ]
+    return Result(
+        found, thresholds, funnel, timings, scene.maps, cv2.magnitude(scene.gx, scene.gy), tried, ratio
+    )
 
 
 def calibrate(scene: search.Scene, k: int, product: Product, cfg: Config) -> float:

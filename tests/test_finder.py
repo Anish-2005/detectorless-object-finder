@@ -6,9 +6,10 @@ import numpy as np
 import pytest
 
 from finder import Product, enrol, find
-from finder.__main__ import main, write_image
+from finder.__main__ import main, read_image, write_image
 from tests.scenes import box_of, draw
 
+ROOT = Path(__file__).parents[1]
 SIZE = (600, 800)
 APPLES = [
     ("apple", 130, 160, 115),
@@ -128,6 +129,19 @@ def test_a_bad_example_box_is_refused(box):
         enrol("apple", np.zeros((*SIZE, 3), np.uint8), box)
 
 
+@pytest.mark.parametrize(
+    ("photo", "apples", "oranges"),
+    [("fruit.jpg", 5, 4), ("fruit_pile.jpg", 4, 4)],
+    ids=["own photo", "new photo"],
+)
+def test_real_photos(photo, apples, oranges):
+    """Both photos, with products learned from one apple and one orange in the first."""
+    learned = read_image(ROOT / "images" / "fruit.jpg")
+    products = [enrol("apple", learned, (201, 474, 164, 153)), enrol("orange", learned, (634, 418, 199, 198))]
+    names = [f.name for f in find(read_image(ROOT / "images" / photo), products).found]
+    assert (names.count("apple"), names.count("orange")) == (apples, oranges)
+
+
 def test_command_line_writes_picture_and_report(tmp_path, capsys):
     photo = tmp_path / "line.jpg"
     write_image(photo, draw(MIXED, SIZE))
@@ -148,5 +162,5 @@ def test_the_rule_no_pretrained_models():
     banned = re.compile(
         r"torch|tensorflow|onnx|keras|ultralytics|transformers|cv2\.dnn|CascadeClassifier|readNet"
     )
-    for source in (Path(__file__).parents[1] / "finder").glob("*.py"):
+    for source in (ROOT / "finder").glob("*.py"):
         assert not banned.search(source.read_text(encoding="utf-8")), source.name

@@ -102,6 +102,13 @@ def explained(image, result, names, boxes: dict[str, tuple] | None = None, width
     ]
     for k, name in enumerate(names):
         panels.append((f"{k + 2}  Colour likelihood: {name}", heat(result.maps[k], size)))
+    panels.append((f"{len(panels) + 1}  Edges", heat(result.edges, size)))
+    windows = cv2.addWeighted(image, 0.45, np.full_like(image, 255), 0.55, 0)
+    for name, shape in result.tried:
+        cv2.polylines(windows, [shape.astype(np.int32)], True, tones[name], max(1, line // 2), cv2.LINE_AA)
+    searched = sum(stages["searched"] for stages in result.funnel.values())
+    title = f"{len(panels) + 1}  Search: {searched:,} windows down to {len(result.tried)}"
+    panels.append((title, cv2.resize(windows, size, interpolation=cv2.INTER_AREA)))
     n = len(panels) + 1
     panels.append(
         (
