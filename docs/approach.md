@@ -63,7 +63,7 @@ example can also cover a blushed or shaded one.
 - **It matches appearance, not meaning.** A red ball the size of an apple would be called an apple.
 - **Colour has to separate the product from the background.** An orange on an orange tray will fail.
 - **It expects roughly one viewing distance.** Objects from 0.6 to 1.4 times the example's size are searched. On a photo
-  with fruit receding into the distance, where the nearest was 2.5 times the size of the farthest, it failed.
+  with fruit receding into the distance, where the nearest was 2.5 times the size of the farthest, it miscounted and drew several outlines wrong.
 - **One example has to look like the rest.** In that same photo the apples ranged from deep red to green, and one could
   not stand for all.
 - **More than about 70% hidden is treated as not there.** Slivers at the back of the pile are skipped on purpose.

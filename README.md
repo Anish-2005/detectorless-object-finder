@@ -8,8 +8,8 @@ vision only: no detector, no training, no labelled data. It needs NumPy and Open
 ![Five apples and four oranges, each outlined and labelled](outputs/fruit_found.jpg)
 
 It was shown one apple and one orange. It found all five apples and all four oranges, including the ones mostly hidden
-behind others. The same two examples then found everything but slivers in
-[a photo it had never seen](outputs/fruit_pile_found.jpg).
+behind others. It skips the slivers of one more apple and one more orange at the back. The same two examples then found
+the fruit in [a second photo](outputs/fruit_pile_found.jpg), again skipping slivers.
 
 ## Try it
 
@@ -43,8 +43,9 @@ The reasoning behind each choice, and the limits, are in [docs/approach.md](docs
 ## Is it any good?
 
 **On the two real photos**, it hardly matters which fruit you point at. Over 30 runs with different example fruits,
-learned on one photo and searched on both, it found **250 of 255 fruits and nothing extra**. The five misses were all
-mostly hidden. (`python bench/photos.py`)
+learned on one photo and searched on both, it found **250 of 255 fruits and nothing extra**, not counting slivers. Three
+of the misses were a mostly hidden apple; in the other two, it took two oranges for one. These are also the photos it was
+developed on, so expect less on new ones. (`python bench/photos.py`)
 
 **On 40 random synthetic scenes** it had never seen, with touching fruit, mixed backgrounds, uneven light and sensor
 noise, it found **362 of 362, with no false alarms**. Synthetic scenes are kinder than real ones, so read that as a
