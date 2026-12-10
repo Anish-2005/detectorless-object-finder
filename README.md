@@ -29,14 +29,13 @@ the camera still has to find every one.
 The least anyone can do is point at it once. So this asks for **one box around one example of each product**, and
 nothing else.
 
-<table align="center">
-  <tr>
-    <td align="center" width="25%"><h3>9 of 9</h3>fruits found in<br>the photo above</td>
-    <td align="center" width="25%"><h3>0.7 s</h3>per photo, on<br>one CPU thread</td>
-    <td align="center" width="25%"><h3>32 MB</h3>working<br>memory</td>
-    <td align="center" width="25%"><h3>&lt; 20 KB</h3>per learned<br>product</td>
-  </tr>
-</table>
+<div align="center">
+
+| 9 of 9 | 0.7 seconds | 32 MB | Under 20 KB |
+|:-:|:-:|:-:|:-:|
+| fruits found in this photo | per photo, on one CPU thread | of working memory | per learned product |
+
+</div>
 
 ## How it works
 
@@ -89,9 +88,12 @@ Cheap tests run first, so almost nothing reaches the expensive ones.
 
 ## Results
 
-| The photo it learned from | A second photo, same two examples |
-|:-:|:-:|
-| ![Five apples and four oranges, labelled with scores](outputs/fruit_found.jpg) | ![Four apples and four oranges, labelled with scores](outputs/fruit_pile_found.jpg) |
+The same two examples, used on a second photo:
+
+<div align="center">
+  <img src="outputs/fruit_pile_found.jpg" width="680" alt="Four apples and four oranges in a pile, each outlined, numbered and scored.">
+</div>
+<br>
 
 | Test | Found | False finds | Run it |
 |:--|:-:|:-:|:--|
