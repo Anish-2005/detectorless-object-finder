@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finder"
+version = "0.1.0"
+description = "Finds every instance of a new product from one example box, with classical vision only"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "opencv-python>=4.9,<5"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.5"]
+
+[project.scripts]
+finder = "finder.__main__:main"
+
+[tool.setuptools]
+packages = ["finder"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
