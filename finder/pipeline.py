@@ -69,13 +69,19 @@ def find(image: np.ndarray, products: list[Product], cfg: Config = DEFAULT) -> R
             windows, funnel[product.name] = search.candidates(scene, k, product, rough if first else cfg)
             proposals.append(windows)
         lap("search")
-        accepted = explain(scene, products, proposals, [thresholds[p.name] for p in products], cfg)
+        limits = [thresholds[p.name] for p in products]
+        free = np.ones(cells.shape, np.float32)
+        accepted = explain(scene, products, proposals, limits, cfg, free)
+        if not first and accepted:  # look again, behind what was just found
+            behind = replace(cfg, min_visible=cfg.min_visible_behind)
+            hidden = [search.candidates(scene, k, p, behind, free)[0] for k, p in enumerate(products)]
+            accepted += explain(scene, products, hidden, limits, behind, free)
         lap("match")
         if first:
             products = [
                 relearn(p, k, accepted, scene, cells, thresholds[p.name]) for k, p in enumerate(products)
             ]
-    found = outline(scene, small, products, accepted, 1 / ratio, image.shape[:2])
+    found = outline(scene, products, accepted, 1 / ratio, image.shape[:2])
     lap("outline")
     found.sort(key=lambda f: (f.name, f.box[0]))
     return Result(found, thresholds, funnel, timings, scene.maps, ratio)
@@ -116,15 +122,13 @@ class Accepted:
     score: float
 
 
-def explain(scene, products, proposals, thresholds, cfg: Config) -> list[Accepted]:
+def explain(scene, products, proposals, thresholds, cfg: Config, free: np.ndarray) -> list[Accepted]:
     """Choose the set of objects that best explains the image, strongest first (matching pursuit).
 
     Plain non-maximum suppression compares boxes, so it deletes a real fruit that overlaps a better one. Here each
     accepted object claims its pixels, and the remaining windows are scored again on what is still unclaimed: a
-    duplicate has nothing left to stand on, while a half-hidden neighbour still does.
+    duplicate has nothing left to stand on, while a half-hidden neighbour still does. ``free`` is updated in place.
     """
-    h, w = scene.maps.shape[1:]
-    free = np.ones((h, w), np.float32)
     accepted: list[Accepted] = []
     alive = [windows.copy() for windows in proposals]
     scores = [search.score(scene, k, p, alive[k], cfg, free) for k, p in enumerate(products)]
@@ -138,7 +142,7 @@ def explain(scene, products, proposals, thresholds, cfg: Config) -> list[Accepte
         i = int(scores[k].argmax())
         window = alive[k][i]
         accepted.append(Accepted(k, window, float(scores[k][i])))
-        cv2.fillPoly(free, [polygon(products[k], window, scene.side)], 0.0)
+        cv2.fillPoly(free, [polygon(products[k], window, scene.side, 1.04)], 0.0)
         alive[k], scores[k] = np.delete(alive[k], i, axis=0), np.delete(scores[k], i)
         for j, p in enumerate(products):  # only windows near the new object can have changed
             if len(alive[j]):
@@ -168,38 +172,57 @@ def relearn(product: Product, k: int, accepted, scene, cells, threshold: float) 
     return replace(product, colour=0.5 * product.colour + 0.5 * colour.histogram(cells[mask > 0]))
 
 
-def outline(scene, small, products, accepted, up: float, full_size) -> list[Found]:
-    """Turn matched windows into true outlines with a watershed seeded by one marker per object."""
-    if not accepted:
-        return []
-    h, w = small.shape[:2]
-    markers = np.zeros((h, w), np.int32)
-    reach = np.zeros((h, w), np.uint8)
-    for item in accepted:
-        cv2.fillPoly(reach, [polygon(products[item.k], item.window, scene.side, 1.08)], 1)
-    product_like = scene.maps.max(axis=0) > 0.35
-    markers[(reach == 0) | ~product_like] = 1  # background
-    for i, item in reversed(list(enumerate(accepted))):  # strongest last, so that it wins where seeds overlap
-        cv2.fillPoly(markers, [polygon(products[item.k], item.window, scene.side, 0.86)], i + 2)
-    cv2.watershed(small, markers)
+def outline(scene, products, accepted, up: float, full_size) -> list[Found]:
+    """Turn matched windows into true outlines. Objects found earlier are nearer, so later ones lose the overlap."""
+    h, w = scene.codes.shape
+    free = np.ones((h, w), np.float32)
     found = []
-    for i, item in enumerate(accepted):
-        allowed = np.zeros((h, w), np.uint8)
-        cv2.fillPoly(allowed, [polygon(products[item.k], item.window, scene.side, 1.08)], 255)
-        region = cv2.bitwise_and(np.where(markers == i + 2, 255, 0).astype(np.uint8), allowed)
-        region = cv2.morphologyEx(
-            region, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        )
+    for item in accepted:
+        traced = trace(scene, products[item.k], item.window, free)
+        region = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(region, [np.rint(smooth(traced)).astype(np.int32)], 255)
+        region[free == 0] = 0
+        free[region > 0] = 0
         contours, _ = cv2.findContours(region, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        contour = (
-            max(contours, key=cv2.contourArea)[:, 0]
-            if contours
-            else polygon(products[item.k], item.window, scene.side)
-        )
-        contour = smooth((contour + 0.5) * up)
+        if not contours:
+            continue
+        contour = smooth((max(contours, key=cv2.contourArea)[:, 0] + 0.5) * up)
         contour = np.clip(contour, 0, (full_size[1] - 1, full_size[0] - 1)).astype(np.int32)
         found.append(Found(products[item.k].name, min(1.0, item.score), cv2.boundingRect(contour), contour))
     return found
+
+
+def trace(scene, product: Product, window: np.ndarray, free: np.ndarray, reach: float = 0.13) -> np.ndarray:
+    """Bend the template outline onto the object's real edge: the best closed path through the edge map, by dynamic
+    programming. Each outline point may slide along its normal, by at most one step more or less than its neighbour.
+    """
+    size = (product.size[0] * scene.side, product.size[1] * scene.side)
+    px, py = search.place(product.outline[:, :2], window[None], size)
+    turn = np.deg2rad(window[3])
+    nx = product.outline[:, 2] * np.cos(turn) - product.outline[:, 3] * np.sin(turn)
+    ny = product.outline[:, 2] * np.sin(turn) + product.outline[:, 3] * np.cos(turn)
+    slide = np.linspace(-reach, reach, 21) * min(size) * window[2]
+    x, y = px.T + nx[:, None] * slide, py.T + ny[:, None] * slide
+    edge = np.abs(search.read(scene.gx, x, y) * nx[:, None] + search.read(scene.gy, x, y) * ny[:, None])
+    # Behind a nearer object there is no edge to follow, so stay on the template there.
+    gain = edge * search.read(free, x, y) - 0.15 * (slide / slide[-1]) ** 2
+
+    count = len(gain)
+    best, came = gain[0], []
+    for i in range(1, 3 * count):  # three laps; the middle one has forgotten where the path began
+        padded = np.pad(best, 1, constant_values=-np.inf)
+        steps = np.stack([padded[:-2] - 0.04, padded[1:-1], padded[2:] - 0.04])
+        move = steps.argmax(axis=0)
+        came.append(move - 1)
+        best = steps[move, np.arange(len(slide))] + gain[i % count]
+    at = int(best.argmax())
+    path = np.zeros(3 * count, int)
+    for i in range(3 * count - 1, 0, -1):
+        path[i] = at
+        at += came[i - 1][at]
+    chosen = path[count : 2 * count]
+    rows = np.arange(count)
+    return np.stack([x[rows, chosen], y[rows, chosen]], axis=1)
 
 
 def smooth(contour: np.ndarray, points: int = 120, sigma: float = 1.6) -> np.ndarray:

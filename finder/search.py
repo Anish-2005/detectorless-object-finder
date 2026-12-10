@@ -22,7 +22,8 @@ class Scene:
 
 
 def measure(lab: np.ndarray, maps: np.ndarray) -> Scene:
-    blurred = cv2.GaussianBlur(lab, (0, 0), 1.2).astype(np.float32)
+    # The median wipes out glare and pores, which are small, and leaves outlines, which are long.
+    blurred = cv2.GaussianBlur(cv2.medianBlur(lab, 5), (0, 0), 1.2).astype(np.float32)
     gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
     strength = gx**2 + gy**2
@@ -30,7 +31,7 @@ def measure(lab: np.ndarray, maps: np.ndarray) -> Scene:
     channel = strength.argmax(axis=2)[..., None]
     gx, gy = (np.take_along_axis(g, channel, 2)[..., 0] for g in (gx, gy))
     length = cv2.magnitude(gx, gy)
-    squash = length + max(float(np.percentile(length[::2, ::2], 75)), 12.0)
+    squash = length + max(float(np.percentile(length[::2, ::2], 75)), 20.0)
     codes = texture.lbp(cv2.GaussianBlur(lab[..., 0], (0, 0), 0.6))
     return Scene(maps, gx / squash, gy / squash, codes, max(lab.shape[:2]))
 
@@ -78,19 +79,39 @@ def colour_cues(scene: Scene, k: int, product: Product, windows: np.ndarray, fre
     return colour, colour - outside, visible
 
 
-def boundary_cue(scene: Scene, product: Product, windows: np.ndarray) -> np.ndarray:
-    """How much of the outline sits on an image edge that runs the same way (generalised-Hough style vote)."""
+def boundary_cue(
+    scene: Scene, product: Product, windows: np.ndarray, free: np.ndarray | None = None
+) -> np.ndarray:
+    """How well the outline traces image edges that run the same way (a generalised-Hough style vote).
+
+    The outline has to lie on an edge *and* the skin just inside it has to be quiet. Without the second half, a window
+    drawn around two touching fruits scores well, because it is traced by the outside of the pair.
+    """
     size = (product.size[0] * scene.side, product.size[1] * scene.side)
-    px, py = place(product.outline[:, :2], windows, size)
     angle = np.deg2rad(windows[:, 3:4])
     nx = product.outline[None, :, 2] * np.cos(angle) - product.outline[None, :, 3] * np.sin(angle)
     ny = product.outline[None, :, 2] * np.sin(angle) + product.outline[None, :, 3] * np.cos(angle)
-    reach = 0.05 * min(size) * windows[:, 2:3]
-    best = np.zeros_like(px)
-    for offset in (-0.8, 0.0, 0.8):
-        ox, oy = px + nx * reach * offset, py + ny * reach * offset
-        best = np.maximum(best, np.abs(read(scene.gx, ox, oy) * nx + read(scene.gy, ox, oy) * ny))
-    return np.clip(best.mean(axis=1) / 0.75, 0, 1)
+    reach = np.maximum(0.025 * min(size) * windows[:, 2:3], 1.0)
+
+    def edge(px, py):
+        return np.abs(read(scene.gx, px, py) * nx + read(scene.gy, px, py) * ny)
+
+    px, py = place(product.outline[:, :2], windows, size)
+    on = edge(px, py)
+    for offset in (-1.0, 1.0):
+        on = np.maximum(on, edge(px + nx * reach * offset, py + ny * reach * offset))
+    # The strongest crease met on the way in from each outline point. Real skin has few; a pair of fruits has one.
+    crease = np.zeros_like(on)
+    for depth in (0.86, 0.76, 0.66, 0.56):
+        inner = place(product.outline[:, :2] * depth, windows, size)
+        crease = np.maximum(crease, edge(*inner) if free is None else edge(*inner) * read(free, *inner))
+    if free is None:
+        seen = np.ones_like(on)
+    else:  # where a nearer object covers the outline, there is no edge of this one to find
+        seen = read(free, px + nx * reach * 2, py + ny * reach * 2)
+        seen = np.maximum(seen, read(free, px - nx * reach * 2, py - ny * reach * 2))
+    total = np.maximum(seen.sum(axis=1), 1)
+    return np.clip(((on - 0.5 * crease) * seen).sum(axis=1) / total / 0.65, 0, 1)
 
 
 def texture_cue(scene: Scene, product: Product, windows: np.ndarray) -> np.ndarray:
@@ -108,15 +129,18 @@ def score(scene: Scene, k: int, product: Product, windows: np.ndarray, cfg: Conf
     cues = (
         colour,
         np.clip(contrast, 0, 1),
-        boundary_cue(scene, product, windows),
+        boundary_cue(scene, product, windows, free),
         texture_cue(scene, product, windows),
     )
     total = sum(weight * cue for weight, cue in zip(cfg.weights, cues, strict=True))
     return np.where(visible >= cfg.min_visible, total, 0.0)
 
 
-def candidates(scene: Scene, k: int, product: Product, cfg: Config) -> tuple[np.ndarray, dict]:
-    """Run the cascade. Returns the surviving windows and how many entered and left each stage."""
+def candidates(scene: Scene, k: int, product: Product, cfg: Config, free=None) -> tuple[np.ndarray, dict]:
+    """Run the cascade. Returns the surviving windows and how many entered and left each stage.
+
+    Given ``free``, look only for objects partly covered by those already found.
+    """
     h, w = scene.maps.shape[1:]
     base = (product.size[0] * scene.side, product.size[1] * scene.side)
     integral = cv2.integral(scene.maps[k])
@@ -149,14 +173,16 @@ def candidates(scene: Scene, k: int, product: Product, cfg: Config) -> tuple[np.
     windows = np.concatenate(survivors) if survivors else np.empty((0, 4))
     funnel = {"searched": searched, "stage1": len(windows)}
     if len(windows):
-        colour, contrast, _ = colour_cues(scene, k, product, windows)
-        keep = (colour >= cfg.stage2_colour) & (contrast >= cfg.stage2_contrast)
+        colour, contrast, visible = colour_cues(scene, k, product, windows, free)
+        keep = (colour >= cfg.stage2_colour) & (visible >= cfg.min_visible)
+        # A covered object may show no background at all, so its contrast proves nothing.
+        keep &= contrast >= cfg.stage2_contrast if free is None else visible < 0.95
         windows = windows[keep]
     funnel["stage2"] = len(windows)
     if len(windows):
-        windows = _peaks(windows, score(scene, k, product, windows, cfg), cfg.stage3_keep, base)
+        windows = _peaks(windows, score(scene, k, product, windows, cfg, free), cfg.stage3_keep, base)
         if cfg.refine_rounds:
-            windows = polish(scene, k, product, windows, cfg)
+            windows = polish(scene, k, product, windows, cfg, free)
     funnel["stage3"] = len(windows)
     return windows, funnel
 
@@ -174,14 +200,15 @@ def _peaks(windows: np.ndarray, scores: np.ndarray, keep: int, base: tuple[float
     return np.array(chosen)
 
 
-def _outline_score(scene: Scene, k: int, product: Product, windows: np.ndarray, cfg: Config) -> np.ndarray:
+def _outline_score(scene: Scene, k: int, product: Product, windows: np.ndarray, cfg: Config, free=None):
     """The score without texture, which says what an object is but not where its edges are."""
-    colour, contrast, _ = colour_cues(scene, k, product, windows)
-    cues = (colour, contrast, boundary_cue(scene, product, windows))
-    return sum(weight * cue for weight, cue in zip(cfg.weights, cues))
+    colour, contrast, visible = colour_cues(scene, k, product, windows, free)
+    cues = (colour, contrast, boundary_cue(scene, product, windows, free))
+    total = sum(weight * cue for weight, cue in zip(cfg.weights, cues))
+    return np.where(visible >= cfg.min_visible, total, 0.0)
 
 
-def polish(scene: Scene, k: int, product: Product, windows: np.ndarray, cfg: Config) -> np.ndarray:
+def polish(scene: Scene, k: int, product: Product, windows: np.ndarray, cfg: Config, free=None) -> np.ndarray:
     """Nudge each window's position, size and angle to its local best."""
     base = min(product.size) * scene.side
     for round_ in range(cfg.refine_rounds):
@@ -196,6 +223,6 @@ def polish(scene: Scene, k: int, product: Product, windows: np.ndarray, cfg: Con
         trial[..., 3] += moves[:, 3]
         flat = trial.reshape(-1, 4)
         parts = np.array_split(flat, max(1, len(flat) // 1000))  # small enough to stay in cache
-        scores = np.concatenate([_outline_score(scene, k, product, part, cfg) for part in parts])
+        scores = np.concatenate([_outline_score(scene, k, product, part, cfg, free) for part in parts])
         windows = trial[np.arange(len(windows)), scores.reshape(len(windows), -1).argmax(axis=1)]
     return windows

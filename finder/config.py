@@ -30,11 +30,12 @@ class Config:
     stage3_keep: int = 60  # best windows per product that get the boundary and texture tests
 
     # Match score weights: colour, contrast, boundary, texture
-    weights: tuple[float, float, float, float] = (0.35, 0.15, 0.35, 0.15)
+    weights: tuple[float, float, float, float] = (0.30, 0.05, 0.50, 0.15)
     min_visible: float = 0.55  # share of an object that earlier finds must not already explain
+    min_visible_behind: float = 0.30  # the same, on the second look behind objects already found
     threshold_bounds: tuple[float, float] = (0.50, 0.75)  # sanity limits on the self-calibrated threshold
 
-    refine_rounds: int = 2  # local position/size polish of each surviving window
+    refine_rounds: int = 3  # local position/size polish of each surviving window
     relearn: bool = True  # re-estimate colour from the first pass's confident finds, then search again
 
 

@@ -30,7 +30,7 @@ def labelled(image: np.ndarray, result, names: list[str], banner: bool = True) -
     out = cv2.addWeighted(tint, 0.18, out, 0.82, 0)
     for f in result.found:
         x, y, w, h = f.box
-        cv2.polylines(out, [f.contour], True, PAPER, line + max(2, line // 2), cv2.LINE_AA)
+        cv2.polylines(out, [f.contour], True, PAPER, line + max(3, round(2 * unit)) * 2, cv2.LINE_AA)
         cv2.polylines(out, [f.contour], True, tones[f.name], line, cv2.LINE_AA)
         cv2.rectangle(out, (x, y), (x + w, y + h), tones[f.name], max(1, line // 2), cv2.LINE_AA)
     counts: dict[str, int] = {}
